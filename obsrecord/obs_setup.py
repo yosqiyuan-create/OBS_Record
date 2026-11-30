@@ -151,7 +151,10 @@ def write_profiles() -> None:
         log(f"・画質設定「{label}」を作成しました（{out_w}×{out_h} / {kbps // 1000} Mbps / HEVC）")
 
 
-def main() -> int:
+def main(log_fn=None) -> int:
+    global log
+    if log_fn is not None:
+        log = log_fn
     if not oc.OBS_APP.exists():
         raise oc.OBSRecordError("/Applications/OBS.app が見つかりません。")
     version = oc.obs_version()
@@ -179,4 +182,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from runner_window import run_task
+    run_task("OBS Record セットアップ", lambda log_fn: main(log_fn))

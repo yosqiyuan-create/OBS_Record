@@ -58,7 +58,10 @@ def probe(path: Path) -> None:
         f"ビットレート: {int(fmt.get('bit_rate', 0)) / 1e6:.1f} Mbps")
 
 
-def main() -> int:
+def main(log_fn=None) -> int:
+    global log
+    if log_fn is not None:
+        log = log_fn
     step(1, "OBS を最小化した状態で起動")
     was_running = oc.obs_is_running()
     oc.launch_obs_minimized()
@@ -133,17 +136,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except oc.OBSRecordError as e:
-        log("")
-        log("❌ " + str(e))
-        log("")
-        log("---- エラーの詳細（全文） ----")
-        log(traceback.format_exc())
-        sys.exit(1)
-    except Exception:
-        log("")
-        log("❌ 予期しないエラーが発生しました。全文:")
-        log(traceback.format_exc())
-        sys.exit(1)
+    from runner_window import run_task
+    run_task("OBS Record 接続テスト（5秒録画）", lambda log_fn: main(log_fn))

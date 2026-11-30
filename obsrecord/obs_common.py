@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-obs_common.py — OBS Record shared module (v0.1)
+obs_common.py — OBS Record shared module (v0.2)
 
 Everything needed to drive OBS without the user touching OBS:
   - paths and settings file
