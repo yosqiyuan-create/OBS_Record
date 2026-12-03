@@ -3,8 +3,10 @@
 """
 dialogs.py — OBS Record dialogs
 
-  SaveConfirmDialog  plan ch.7: save folder / title / required vs free space,
-                     warning with "保存先を変える" / "画質を下げる" / "このまま録画する"
+  SaveConfirmDialog  plan ch.7: 録画名 (top, prominent) / save folder / required vs free
+                     space, warning with "保存先を変える" / "画質を下げる" / "このまま録画する"
+  EmptyNameDialog    asked when 録画名 is empty: "戻って入力する" / "このまま録画する"
+  SettingsDialog     保存場所 (applied to OBS at once) and the empty-name question on/off
   CountdownDialog    plan ch.6: 60-second shutdown countdown with cancel
 """
 
@@ -13,16 +15,28 @@ from tkinter import filedialog
 from pathlib import Path
 
 import obs_common as oc
-from ui_kit import (BG, PANEL, PANEL2, FG, SUB, OK, ERR, ERR_BG, WARN, BTN, BTN_HOVER,
-                    REC, REC_HOVER, GREEN, GREEN_HOVER, FONT, FONT_SMALL, FONT_BOLD,
-                    FONT_BIG, LabelButton)
+from ui_kit import (BG, PANEL, PANEL2, FG, SUB, OK, ERR, ERR_BG, WARN, WARN_BG, BTN,
+                    BTN_HOVER, BTN_SELECTED, BTN_SELECTED_HOVER, REC, REC_HOVER, GREEN,
+                    GREEN_HOVER, FONT, FONT_SMALL, FONT_BOLD, FONT_BIG, LabelButton)
+
+FONT_NAME = ("Hiragino Sans", 20)          # the 録画名 entry: big enough to stand out
 
 MODES = {
-    # mode: (window title, OK button, "continue anyway" button)
-    "record":   ("録画の保存先の確認", "この場所に保存して録画開始", "このまま録画する"),
-    "schedule": ("予約録画の保存先の確認", "この内容で予約する", "このまま予約する"),
-    "detect":   ("自動録画の保存先の確認", "この内容で待機を始める", "このまま待機を始める"),
+    # mode: (window title, OK button, "continue anyway" button, verb for the empty-name question)
+    "record":   ("録画の確認", "この内容で録画開始", "このまま録画する", "録画"),
+    "schedule": ("予約録画の確認", "この内容で予約する", "このまま予約する", "予約"),
+    "detect":   ("自動録画の確認", "この内容で待機を始める", "このまま待機を始める", "待機を開始"),
 }
+
+
+def center_on(win, master, top=None):
+    win.update_idletasks()
+    x = master.winfo_rootx() + max(0, (master.winfo_width() - win.winfo_reqwidth()) // 2)
+    if top is None:
+        y = master.winfo_rooty() + max(0, (master.winfo_height() - win.winfo_reqheight()) // 3)
+    else:
+        y = master.winfo_rooty() + top
+    win.geometry(f"+{x}+{y}")
 
 
 class SaveConfirmDialog(tk.Toplevel):
@@ -36,7 +50,8 @@ class SaveConfirmDialog(tk.Toplevel):
         self.quality = settings["quality"]
         self.fps = int(settings["fps"])
         self.fmt = settings["format"]
-        title_txt, ok_txt, anyway_txt = MODES[mode]
+        self.confirm_empty = bool(settings.get("confirm_empty_name", True))
+        title_txt, ok_txt, anyway_txt, _ = MODES[mode]
 
         self.title(title_txt)
         self.configure(bg=BG)
@@ -49,6 +64,20 @@ class SaveConfirmDialog(tk.Toplevel):
         if extra_line:
             tk.Label(self, text=extra_line, bg=BG, fg=SUB, font=FONT_SMALL, anchor="w").pack(
                 fill="x", **pad)
+
+        # ---- 録画名: the first thing in the dialog, large and outlined
+        nb = tk.Frame(self, bg=PANEL, padx=14, pady=10)
+        nb.pack(fill="x", pady=(8, 0), **pad)
+        tk.Label(nb, text="録画名", bg=PANEL, fg=FG, font=FONT_BOLD, anchor="w").pack(fill="x")
+        self.title_var = tk.StringVar(value=settings.get("title", ""))
+        self.name_ent = tk.Entry(nb, textvariable=self.title_var, font=FONT_NAME, bg=PANEL2,
+                                 fg=FG, insertbackground=FG, relief="flat", width=36,
+                                 highlightthickness=2, highlightbackground=BTN_SELECTED,
+                                 highlightcolor=WARN)
+        self.name_ent.pack(fill="x", pady=(6, 4), ipady=6)
+        self.name_hint = tk.Label(nb, text="", bg=PANEL, fg=SUB, font=FONT_SMALL, anchor="w")
+        self.name_hint.pack(fill="x")
+        self.title_var.trace_add("write", lambda *_: self.refresh())
 
         box = tk.Frame(self, bg=PANEL)
         box.pack(fill="x", pady=8, **pad)
@@ -64,13 +93,6 @@ class SaveConfirmDialog(tk.Toplevel):
         self.folder_lbl.grid(row=0, column=1, sticky="w", pady=6)
         LabelButton(box, "変更…", self.choose_folder, font=FONT_SMALL, pady=4).grid(
             row=0, column=2, padx=10, pady=6)
-
-        row(1, "タイトル（空欄可）")
-        self.title_var = tk.StringVar(value=settings.get("title", ""))
-        ent = tk.Entry(box, textvariable=self.title_var, font=FONT, bg=PANEL2, fg=FG,
-                       insertbackground=FG, relief="flat", width=34)
-        ent.grid(row=1, column=1, columnspan=2, sticky="we", padx=(0, 10), pady=6, ipady=4)
-        self.title_var.trace_add("write", lambda *_: self.refresh())
 
         row(2, "ファイル名")
         self.name_lbl = tk.Label(box, text="", bg=PANEL, fg=FG, font=FONT, anchor="w")
@@ -89,7 +111,9 @@ class SaveConfirmDialog(tk.Toplevel):
                                  justify="left")
         self.need_lbl.grid(row=5, column=1, columnspan=2, sticky="w", pady=6)
 
-        row(6, "空き容量")
+        self.free_title = tk.Label(box, text="空き容量", bg=PANEL, fg=SUB, font=FONT_SMALL,
+                                   anchor="w", justify="left")
+        self.free_title.grid(row=6, column=0, sticky="nw", padx=(12, 8), pady=6)
         self.free_lbl = tk.Label(box, text="", bg=PANEL, fg=FG, font=FONT_BOLD, anchor="w")
         self.free_lbl.grid(row=6, column=1, columnspan=2, sticky="w", pady=(6, 12))
 
@@ -117,11 +141,9 @@ class SaveConfirmDialog(tk.Toplevel):
 
         self.refresh()
         self.grab_set()
-        ent.focus_set()
-        self.update_idletasks()
-        x = master.winfo_rootx() + max(0, (master.winfo_width() - self.winfo_width()) // 2)
-        y = master.winfo_rooty() + 60
-        self.geometry(f"+{x}+{y}")
+        self.name_ent.focus_set()
+        self.name_ent.icursor("end")
+        center_on(self, master, top=40)
 
     # ---- state
     def need(self, q=None, fps=None, fmt=None):
@@ -131,6 +153,11 @@ class SaveConfirmDialog(tk.Toplevel):
     def refresh(self):
         self.folder_lbl.config(text=self.folder or "（未選択）", fg=FG if self.folder else ERR)
         self.name_lbl.config(text=oc.filename_preview(self.title_var.get(), self.fmt))
+        if self.title_var.get().strip():
+            self.name_hint.config(text="この名前がファイル名の先頭に付きます", fg=SUB)
+        else:
+            self.name_hint.config(text="例: プレデター　（空欄だと日付_時刻だけの名前になります）",
+                                  fg=WARN)
         self.q_lbl.config(text=oc.describe(self.quality, self.fps, self.fmt))
         need = self.need()
         note = "（録画分＋余裕1割" + ("＋MP4変換で一時的に約2倍" if self.fmt == "mkv_mp4" else "") + "）"
@@ -145,6 +172,7 @@ class SaveConfirmDialog(tk.Toplevel):
             try:
                 free = oc.free_bytes(self.folder)
                 enough = free >= need
+                self.free_title.config(text=f"空き容量\n（{oc.disk_label(self.folder)}）")
                 self.free_lbl.config(text=f"{oc.fmt_bytes(free)}　" + ("十分です" if enough else "足りません"),
                                      fg=OK if enough else ERR)
                 if not enough:
@@ -212,14 +240,153 @@ class SaveConfirmDialog(tk.Toplevel):
                 "low_space_override": low_space}
 
     def ok(self):
-        res = self.result(False)
+        self._ask_name_then(lambda: self._finish(False))
+
+    def ok_anyway(self):
+        self._ask_name_then(lambda: self._finish(True))
+
+    def _finish(self, low_space):
+        res = self.result(low_space)
         self.destroy()
         self.on_ok(res)
 
-    def ok_anyway(self):
-        res = self.result(True)
+    def _ask_name_then(self, go):
+        if self.title_var.get().strip() or not self.confirm_empty:
+            go()
+            return
+        EmptyNameDialog(self, self.mode, oc.filename_preview("", self.fmt),
+                        on_back=self.back_to_name, on_go=go)
+
+    def back_to_name(self):
+        self.grab_set()
+        self.lift()
+        self.name_ent.focus_set()
+        # flash the outline so the eye lands on the field
+        self.name_ent.config(highlightbackground=WARN)
+        self.after(1500, lambda: self.winfo_exists() and
+                   self.name_ent.config(highlightbackground=BTN_SELECTED))
+
+
+class EmptyNameDialog(tk.Toplevel):
+    """'録画名が入っていません' — back to the field, or go on with the automatic name."""
+
+    def __init__(self, master, mode, example, on_back, on_go):
+        super().__init__(master)
+        _, _, go_txt, verb = MODES[mode]
+        self.on_back, self.on_go = on_back, on_go
+        self.title("録画名が空欄です")
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        self.transient(master)
+        tk.Label(self, text="録画名が入っていません。", bg=BG, fg=WARN, font=FONT_BOLD,
+                 anchor="w").pack(fill="x", padx=24, pady=(20, 4))
+        tk.Label(self, text=f"このまま自動の名前（日付_時刻）で{verb}しますか？", bg=BG, fg=FG,
+                 font=FONT, anchor="w").pack(fill="x", padx=24)
+        tk.Label(self, text=f"ファイル名の例: {example}", bg=BG, fg=SUB, font=FONT_SMALL,
+                 anchor="w").pack(fill="x", padx=24, pady=(6, 0))
+        bar = tk.Frame(self, bg=BG)
+        bar.pack(fill="x", padx=24, pady=(18, 10))
+        self.btn_back = LabelButton(bar, "戻って入力する", self.back, bg=GREEN, hover=GREEN_HOVER,
+                                    font=FONT_BOLD, pady=10)
+        self.btn_back.pack(side="left")
+        self.btn_go = LabelButton(bar, go_txt, self.go, font=FONT_BOLD, pady=10)
+        self.btn_go.pack(side="left", padx=10)
+        tk.Label(self, text="この確認は「設定」で出さないようにできます。", bg=BG, fg=SUB,
+                 font=FONT_SMALL, anchor="w").pack(fill="x", padx=24, pady=(0, 16))
+        self.protocol("WM_DELETE_WINDOW", self.back)
+        self.bind("<Escape>", lambda e: self.back())
+        center_on(self, master)
+        self.grab_set()
+        self.lift()
+
+    def back(self):
+        self.grab_release()
         self.destroy()
-        self.on_ok(res)
+        self.on_back()
+
+    def go(self):
+        self.grab_release()
+        self.destroy()
+        self.on_go()
+
+
+class SettingsDialog(tk.Toplevel):
+    """設定: 保存場所 (applied to OBS straight away) and the empty-name question."""
+
+    def __init__(self, master, app):
+        super().__init__(master)
+        self.app = app
+        self.title("設定")
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        self.transient(master)
+        tk.Label(self, text="設定", bg=BG, fg=FG, font=FONT_BOLD, anchor="w").pack(
+            fill="x", padx=20, pady=(16, 6))
+
+        box = tk.Frame(self, bg=PANEL, padx=14, pady=12)
+        box.pack(fill="x", padx=20, pady=(0, 10))
+        tk.Label(box, text="保存場所", bg=PANEL, fg=FG, font=FONT_BOLD, anchor="w").pack(fill="x")
+        fr = tk.Frame(box, bg=PANEL)
+        fr.pack(fill="x", pady=(6, 0))
+        self.folder_lbl = tk.Label(fr, text="", bg=PANEL, fg=FG, font=FONT, anchor="w",
+                                   justify="left", wraplength=460)
+        self.folder_lbl.pack(side="left", fill="x", expand=True)
+        LabelButton(fr, "変更…", self.choose_folder, pady=6).pack(side="right", padx=(10, 0))
+        self.disk_lbl = tk.Label(box, text="", bg=PANEL, fg=SUB, font=FONT_SMALL, anchor="w",
+                                 justify="left")
+        self.disk_lbl.pack(fill="x", pady=(6, 0))
+        tk.Label(box, text="選んだフォルダは OBS の保存先にすぐ反映されます（録画中は次の録画から）。\n"
+                           "空き容量のチェックは、このフォルダがあるディスクで行います。",
+                 bg=PANEL, fg=SUB, font=FONT_SMALL, anchor="w", justify="left").pack(
+            fill="x", pady=(4, 0))
+
+        box2 = tk.Frame(self, bg=PANEL, padx=14, pady=12)
+        box2.pack(fill="x", padx=20)
+        tk.Label(box2, text="録画名が空欄の時", bg=PANEL, fg=FG, font=FONT_BOLD,
+                 anchor="w").pack(fill="x")
+        self.btn_confirm = LabelButton(box2, "", self.toggle_confirm, pady=8)
+        self.btn_confirm.pack(anchor="w", pady=(6, 0))
+        tk.Label(box2, text="ON: 「このまま自動の名前で録画しますか？」と確認します。",
+                 bg=PANEL, fg=SUB, font=FONT_SMALL, anchor="w").pack(fill="x", pady=(4, 0))
+
+        bar = tk.Frame(self, bg=BG)
+        bar.pack(fill="x", padx=20, pady=16)
+        LabelButton(bar, "閉じる", self.destroy, pady=8).pack(side="right")
+
+        self.refresh()
+        center_on(self, master, top=60)
+        self.grab_set()
+
+    def refresh(self):
+        f = self.app.s.get("save_folder") or ""
+        self.folder_lbl.config(text=f or "（未選択）", fg=FG if f else ERR)
+        if f:
+            try:
+                self.disk_lbl.config(text=f"ディスク: {oc.disk_label(f)}　空き {oc.fmt_bytes(oc.free_bytes(f))}",
+                                     fg=SUB)
+            except Exception as e:
+                self.disk_lbl.config(text=f"空き容量を確認できません: {e}", fg=ERR)
+        else:
+            self.disk_lbl.config(text="")
+        on = bool(self.app.s.get("confirm_empty_name", True))
+        self.btn_confirm.config(text="確認する：ON" if on else "確認する：OFF")
+        self.btn_confirm.set_colors(BTN_SELECTED if on else BTN,
+                                    BTN_SELECTED_HOVER if on else BTN_HOVER)
+
+    def choose_folder(self):
+        cur = self.app.s.get("save_folder") or ""
+        initial = cur if cur and Path(cur).exists() else str(Path.home() / "Movies")
+        path = filedialog.askdirectory(parent=self, initialdir=initial,
+                                       title="録画の保存場所を選んでください")
+        if path:
+            self.app.set_save_folder(path)
+            self.refresh()
+
+    def toggle_confirm(self):
+        on = not bool(self.app.s.get("confirm_empty_name", True))
+        self.app.save(confirm_empty_name=on)
+        self.app.log("録画名が空欄の時の確認: " + ("ON" if on else "OFF"))
+        self.refresh()
 
 
 class CountdownDialog(tk.Toplevel):

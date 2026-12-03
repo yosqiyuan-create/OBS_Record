@@ -58,6 +58,10 @@ class TestDiskSpace(unittest.TestCase):
     def test_free_bytes_of_missing_subfolder(self):
         self.assertGreater(oc.free_bytes(os.path.join(TMP_HOME, "not", "yet", "made")), 0)
 
+    def test_disk_label(self):
+        self.assertEqual(oc.disk_label("/Volumes/USB-HDD/movies"), "外付け「USB-HDD」")
+        self.assertEqual(oc.disk_label("/Users/x/Movies"), "内蔵ディスク")
+
     def test_volume_of(self):
         self.assertEqual(oc.volume_of("/Volumes/USB-HDD/movies"), "/Volumes/USB-HDD")
         self.assertEqual(oc.volume_of("/Users/x/Movies"), "/")
@@ -221,6 +225,7 @@ class TestSetupFiles(unittest.TestCase):
         self.assertEqual(s["detector"]["audio_db"], -50)
         self.assertEqual(s["detector"]["content_seconds"], 8)
         self.assertEqual(s["detect_wait_limit_minutes"], 60)
+        self.assertIs(s["confirm_empty_name"], True)
 
 
 if __name__ == "__main__":

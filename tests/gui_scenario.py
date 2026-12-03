@@ -62,7 +62,8 @@ def _auto(kind, default):
 messagebox.showinfo = _auto("info", "ok")
 messagebox.showwarning = _auto("warning", "ok")
 messagebox.askyesno = _auto("yesno", True)
-filedialog.askdirectory = lambda **kw: str(REC_DIR)
+PICK = {"folder": str(REC_DIR)}          # what the (patched) folder chooser answers
+filedialog.askdirectory = lambda **kw: PICK["folder"]
 
 import obs_common as oc                    # noqa: E402
 oc.save_settings({"ws_port": 4455, "ws_password": ""})
@@ -128,10 +129,17 @@ def reqs(t):
     return [d for (rt, d) in fake.requests if rt == t]
 
 
-def record_once(seconds=2.5):
-    call(APP.on_record_button)
+def confirm_dialog_ok(name="テスト"):
+    """Fill 録画名 in the open confirm dialog and press its OK button."""
     wait_until(lambda: toplevels(dialogs.SaveConfirmDialog), what="save dialog")
-    call(lambda: toplevels(dialogs.SaveConfirmDialog)[0].ok())
+    d = call(lambda: toplevels(dialogs.SaveConfirmDialog)[0])
+    call(lambda: d.title_var.set(name))
+    call(d.ok)
+
+
+def record_once(seconds=2.5, name="テスト"):
+    call(APP.on_record_button)
+    confirm_dialog_ok(name)
     wait_until(lambda: APP.rec is not None, what="recording started")
     time.sleep(seconds)
 
@@ -163,6 +171,8 @@ def scenario():
     call(dlg.choose_folder)
     shot("03_保存先選択後の確認画面")
     check("保存先選択後: 開始ボタンが押せる", call(lambda: dlg.ok_btn.enabled))
+    check("確認画面: 録画名の欄が一番上で、入力できる状態",
+          call(lambda: dlg.focus_get() is dlg.name_ent))
     call(lambda: dlg.title_var.set("テスト映画"))
     call(dlg.ok)
     wait_until(lambda: APP.rec is not None, what="recording")
@@ -188,6 +198,71 @@ def scenario():
     shot("05_停止とMP4変換の完了")
     mp4s = list(REC_DIR.glob("テスト映画_*.mp4"))
     check("停止: MKV→MP4 の完了を確認", len(mp4s) == 1, str(mp4s))
+    check("録画後: 録画名の欄が空に戻る", call(lambda: APP.title_var.get()) == "")
+
+    # ---- 録画名が空欄: ask "戻って入力する / このまま録画する"
+    from dialogs import EmptyNameDialog
+    call(APP.on_record_button)
+    wait_until(lambda: toplevels(dialogs.SaveConfirmDialog), what="dialog")
+    dlg = call(lambda: toplevels(dialogs.SaveConfirmDialog)[0])
+    shot("05b_録画名が空の確認画面")
+    call(dlg.ok)
+    wait_until(lambda: dlg.winfo_children() and [w for w in dlg.winfo_children()
+                                                 if isinstance(w, EmptyNameDialog)], 10, "empty-name prompt")
+    shot("05c_録画名が空欄の確認")
+    nd = call(lambda: [w for w in dlg.winfo_children() if isinstance(w, EmptyNameDialog)][0])
+    check("録画名が空: 確認が出て、まだ録画しない", APP.rec is None and not APP.rec_busy and
+          "このまま自動の名前（日付_時刻）で録画しますか" in call(
+              lambda: " ".join(w.cget("text") for w in nd.winfo_children() if isinstance(w, tk.Label))))
+    call(nd.back)
+    check("「戻って入力する」: 確認画面に戻り録画名の欄にカーソル",
+          call(lambda: dlg.winfo_exists()) and call(lambda: dlg.focus_get() is dlg.name_ent) and APP.rec is None)
+    call(dlg.ok)
+    wait_until(lambda: [w for w in dlg.winfo_children() if isinstance(w, EmptyNameDialog)], 10, "prompt again")
+    call(lambda: [w for w in dlg.winfo_children() if isinstance(w, EmptyNameDialog)][0].go())
+    wait_until(lambda: APP.rec is not None, 15, "recording without name")
+    check("「このまま録画する」: 日付_時刻の名前で録画",
+          fake.params[("Output", "FilenameFormatting")] == "%CCYY-%MM-%DD_%hh%mm")
+    stop_and_wait()
+
+    # ---- 設定: 保存場所 -> OBS right away; the empty-name question can be turned off
+    REC_DIR2 = FAKE_HOME / "Movies" / "録画テスト2"
+    PICK["folder"] = str(REC_DIR2)
+    call(APP.open_settings)
+    wait_until(lambda: toplevels(dialogs.SettingsDialog), 10, "settings")
+    sd = call(lambda: toplevels(dialogs.SettingsDialog)[0])
+    n_dir = len(reqs("SetRecordDirectory"))
+    call(sd.choose_folder)
+    wait_until(lambda: len(reqs("SetRecordDirectory")) > n_dir, 10, "SetRecordDirectory")
+    check("設定: 保存場所をすぐ OBS に反映", reqs("SetRecordDirectory")[-1] == {"recordDirectory": str(REC_DIR2)}
+          and fake.params[("AdvOut", "RecFilePath")] == str(REC_DIR2))
+    check("設定: 空き容量はそのフォルダのディスクで表示",
+          "内蔵ディスク" in call(lambda: sd.disk_lbl.cget("text")) and
+          "内蔵ディスク" in call(lambda: APP.free_lbl.cget("text")), call(lambda: sd.disk_lbl.cget("text")))
+    call(sd.toggle_confirm)
+    shot("05d_設定画面")
+    check("設定: 空欄の確認を OFF にできる（保存される）", oc.load_settings()["confirm_empty_name"] is False)
+    call(sd.destroy)
+    call(APP.on_record_button)
+    wait_until(lambda: toplevels(dialogs.SaveConfirmDialog), what="dialog")
+    dlg = call(lambda: toplevels(dialogs.SaveConfirmDialog)[0])
+    call(dlg.ok)
+    wait_until(lambda: APP.rec is not None, 15, "recording without prompt")
+    check("確認 OFF: 空欄でもそのまま録画", fake.params[("AdvOut", "RecFilePath")] == str(REC_DIR2))
+    stop_and_wait()
+    call(APP.open_settings)
+    sd = call(lambda: toplevels(dialogs.SettingsDialog)[0])
+    call(sd.toggle_confirm)
+    PICK["folder"] = str(REC_DIR)
+    call(sd.choose_folder)
+    call(sd.destroy)
+    check("設定: 確認を ON に戻せる", oc.load_settings()["confirm_empty_name"] is True)
+    n_dir = len(reqs("SetRecordDirectory"))
+    fake.stop()
+    wait_until(lambda: APP.ctrl.state != "connected", 15, "lost")
+    fake.start()
+    wait_until(lambda: len(reqs("SetRecordDirectory")) > n_dir, 40, "re-applied after reconnect")
+    check("再接続: 保存場所を OBS に反映し直す", reqs("SetRecordDirectory")[-1] == {"recordDirectory": str(REC_DIR)})
 
     # ---- settings switch (F4/F10/F11) reflected in OBS
     call(APP.set_quality, "4k_high")
@@ -239,7 +314,7 @@ def scenario():
     call(APP.set_schedule)
     wait_until(lambda: toplevels(dialogs.SaveConfirmDialog), what="schedule dialog")
     shot("10_予約の確認画面")
-    call(lambda: toplevels(dialogs.SaveConfirmDialog)[0].ok())
+    confirm_dialog_ok("テスト")
     check("予約: 予約内容が画面に出る", "予約中" in call(lambda: APP.sched_lbl.cget("text")))
     shot("11_予約中")
     check("予約: 設定ファイルに保存", oc.load_settings()["schedule"] is not None)
@@ -256,7 +331,7 @@ def scenario():
     fake.fail["StartRecord"] = "テスト用のエラー: エンコーダーを初期化できません"
     call(APP.on_record_button)
     wait_until(lambda: toplevels(dialogs.SaveConfirmDialog), what="dialog")
-    call(lambda: toplevels(dialogs.SaveConfirmDialog)[0].ok())
+    confirm_dialog_ok("テスト")
     from ui_kit import ErrorDialog
     wait_until(lambda: toplevels(ErrorDialog), 15, "error dialog")
     shot("13_エラーの窓")
@@ -287,7 +362,7 @@ def scenario():
     fake.picture, fake.audio_mul = "black", 0.0
     call(APP.toggle_detect)
     wait_until(lambda: toplevels(dialogs.SaveConfirmDialog), what="detect dialog")
-    call(lambda: toplevels(dialogs.SaveConfirmDialog)[0].ok())
+    confirm_dialog_ok("テスト")
     wait_until(lambda: "映画の開始を待っています" in APP.detect_lbl.cget("text"), 15, "armed")
     shot("15_自動検知で待機中")
     fake.picture, fake.audio_mul = "moving", 0.3
@@ -320,8 +395,8 @@ def scenario():
 
     # ---- settings persisted
     s = oc.load_settings()
-    check("設定の保存: 保存先・画質・タイトル", s["save_folder"] == str(REC_DIR) and s["quality"] == "4k_std"
-          and s["title"] == "テスト映画")
+    check("設定の保存: 保存先・画質・確認の設定", s["save_folder"] == str(REC_DIR) and s["quality"] == "4k_std"
+          and s["confirm_empty_name"] is True)
 
     # ---- the busiest screen: two banners, a schedule, the detector waiting, saved-file info
     def busy():

@@ -234,6 +234,20 @@ class ObsController:
             self.recording = True
         self.log(f"録画を開始しました（{oc.describe(quality, fps, fmt)}）")
 
+    def apply_record_directory(self, folder):
+        """Point OBS's recording folder at `folder` now (settings change / reconnect).
+        While recording, OBS keeps the current file; the folder is used from the next one."""
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        with self.lock:
+            c = self._require()
+            if c.get_record_status().output_active:
+                return "recording"
+            try:
+                c.set_record_directory(folder)
+            except Exception:
+                c.set_profile_parameter("AdvOut", "RecFilePath", folder)
+        return "applied"
+
     def stop_recording(self):
         with self.lock:
             c = self._require()

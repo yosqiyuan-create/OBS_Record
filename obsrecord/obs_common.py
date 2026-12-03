@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 
 APP_NAME = "OBS Record"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_AUTHOR = "Urushihara"
 
 HOME = Path.home()
@@ -68,7 +68,8 @@ DEFAULTS = {
     "fps": 30,
     "format": "mkv_mp4",
     "save_folder": "",
-    "title": "",
+    "title": "",                  # 録画名 (cleared after each recording)
+    "confirm_empty_name": True,   # ask before recording with an empty 録画名
     "stop_after_enabled": False,
     "stop_after_minutes": 180,
     "shutdown_after": False,
@@ -209,6 +210,12 @@ def volume_of(folder: str) -> str:
     if len(parts) >= 3 and parts[1] == "Volumes":
         return str(Path(*parts[:3]))
     return "/"
+
+
+def disk_label(folder: str) -> str:
+    """Which disk the free-space figure is about, in words."""
+    vol = volume_of(folder)
+    return "内蔵ディスク" if vol == "/" else f"外付け「{Path(vol).name}」"
 
 
 # ---------------------------------------------------------------- file names

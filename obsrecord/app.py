@@ -25,7 +25,7 @@ import obs_common as oc                      # noqa: E402
 import permissions                           # noqa: E402
 import schedule_util as su                   # noqa: E402
 from detector import DetectorThread          # noqa: E402
-from dialogs import SaveConfirmDialog, CountdownDialog   # noqa: E402
+from dialogs import SaveConfirmDialog, CountdownDialog, SettingsDialog   # noqa: E402
 from keep_awake import KeepAwake             # noqa: E402
 from obs_controller import ObsController     # noqa: E402
 from ui_kit import (BG, PANEL, PANEL2, FG, SUB, OK, WARN, ERR, ERR_BG, WARN_BG,   # noqa: E402
@@ -195,7 +195,7 @@ class App:
         self.meter_lbl.pack(side="left")
 
         # ---- save folder / title (F3)
-        sv = Section(main, "保存先とタイトル")
+        sv = Section(main, "保存先と録画名")
         sv.grid(row=1, column=0, sticky="nsew", padx=(0, 6), pady=(0, 8))
         fr = tk.Frame(sv.body, bg=PANEL)
         fr.pack(fill="x")
@@ -205,11 +205,12 @@ class App:
         LabelButton(fr, "変更…", self.choose_folder, font=FONT_SMALL, pady=6).pack(side="right")
         tr = tk.Frame(sv.body, bg=PANEL)
         tr.pack(fill="x", pady=(8, 0))
-        tk.Label(tr, text="タイトル", bg=PANEL, fg=SUB, font=FONT_SMALL).pack(side="left")
+        tk.Label(tr, text="録画名", bg=PANEL, fg=FG, font=FONT_SMALL).pack(side="left")
         self.title_var = tk.StringVar(value=self.s.get("title", ""))
         tk.Entry(tr, textvariable=self.title_var, font=FONT, bg=PANEL2, fg=FG,
-                 insertbackground=FG, relief="flat").pack(side="left", fill="x", expand=True,
-                                                          padx=8, ipady=3)
+                 insertbackground=FG, relief="flat", highlightthickness=2,
+                 highlightbackground=BTN_SELECTED, highlightcolor=WARN).pack(
+            side="left", fill="x", expand=True, padx=8, ipady=3)
         self.title_var.trace_add("write", lambda *_: self._title_changed())
         self.fname_lbl = tk.Label(sv.body, text="", bg=PANEL, fg=SUB, font=FONT_SMALL, anchor="w")
         self.fname_lbl.pack(fill="x", pady=(6, 0))
@@ -293,6 +294,8 @@ class App:
         self.perm_lbl.pack(side="left")
         LabelButton(bottom, "初回チェック", self.first_run_check, font=FONT_SMALL,
                     pady=6).pack(side="right")
+        LabelButton(bottom, "設定", self.open_settings, font=FONT_SMALL,
+                    pady=6).pack(side="right", padx=8)
         LabelButton(bottom, "ログをコピー", self.copy_log, font=FONT_SMALL,
                     pady=6).pack(side="right", padx=8)
 
@@ -366,8 +369,8 @@ class App:
             free = oc.free_bytes(f)
             self.free_cache = free
             per_hour = oc.recording_bytes(self.s["quality"], int(self.s["fps"]), 3600)
-            self.free_lbl.config(text=f"空き容量 {oc.fmt_bytes(free)}（今の設定で約 "
-                                      f"{free / per_hour:.1f} 時間分）", fg=SUB)
+            self.free_lbl.config(text=f"空き容量 {oc.fmt_bytes(free)}（{oc.disk_label(f)}・"
+                                      f"今の設定で約 {free / per_hour:.1f} 時間分）", fg=SUB)
         except Exception as e:
             self.free_lbl.config(text=f"空き容量を確認できません: {e}", fg=ERR)
 
@@ -497,6 +500,7 @@ class App:
         if state == "connected":
             self.conn_lbl.config(text="● OBS 接続中", fg=OK)
             self.set_banner("conn")
+            self.apply_folder_to_obs(quiet=True)
         elif state == "connecting":
             self.conn_lbl.config(text="● OBS に接続しています…", fg=WARN)
         elif state == "obs_closed":
@@ -619,9 +623,35 @@ class App:
         path = filedialog.askdirectory(parent=self.root, initialdir=cur,
                                        title="録画の保存先フォルダを選んでください")
         if path:
-            self.save(save_folder=path)
-            self._refresh_folder()
-            self.log(f"保存先を変更しました: {path}")
+            self.set_save_folder(path)
+
+    def open_settings(self):
+        SettingsDialog(self.root, self)
+
+    def set_save_folder(self, path):
+        """Remember the folder and point OBS's recording folder at it straight away."""
+        self.save(save_folder=path)
+        self._refresh_folder()
+        self.log(f"保存先を変更しました: {path}（{oc.disk_label(path)}）")
+        self.apply_folder_to_obs()
+
+    def apply_folder_to_obs(self, quiet=False):
+        """Runs in the background; problems go to the log only (no pop-up)."""
+        folder = self.s.get("save_folder") or ""
+        if not folder or self.ctrl.state != "connected":
+            return
+
+        def work():
+            try:
+                res = self.ctrl.apply_record_directory(folder)
+            except Exception as e:
+                self.log(f"OBS の保存先に反映できませんでした（録画開始時にもう一度反映します）: {e}", "warn")
+                return
+            if res == "recording":
+                self.log("録画中のため、OBS の保存先は次の録画から変わります", "warn")
+            elif not quiet:
+                self.log(f"OBS の保存先に反映しました: {folder}")
+        threading.Thread(target=work, daemon=True).start()
 
     def _title_changed(self):
         self.save(title=self.title_var.get())
@@ -796,6 +826,8 @@ class App:
         rec, self.rec = self.rec, None
         if rec is None:
             return
+        # 録画名 belongs to this recording; the next one starts with an empty field
+        self.title_var.set("")
         self.saved_info = "保存しています…"
         self._refresh_rec()
         if self.schedule and self.schedule.get("running"):
