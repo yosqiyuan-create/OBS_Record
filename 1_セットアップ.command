@@ -1,5 +1,5 @@
 #!/bin/bash
-# OBS Record v0.2 — 段階0 セットアップ
+# OBS Record v1.0 — セットアップ（OBS の設定とアプリの作成）
 # ダブルクリックで実行。経過とエラーは窓に表示されます。
 # 結果はデスクトップの OBSRecord_セットアップ結果.txt にも保存されます。
 
@@ -7,7 +7,7 @@ cd "$(dirname "$0")" || exit 1
 HERE="$(pwd)"
 PYTHON=/opt/homebrew/bin/python3
 LOG="$HOME/Desktop/OBSRecord_セットアップ結果.txt"
-echo "OBS Record v0.2 セットアップ — $(date)" > "$LOG"
+echo "OBS Record v1.0 セットアップ — $(date)" > "$LOG"
 
 say() { echo "$1" | tee -a "$LOG"; }
 
@@ -41,11 +41,11 @@ if ! "$PYTHON" -c "import tkinter" >>"$LOG" 2>&1; then
 fi
 say "・tkinter: OK"
 
-say "・obsws-python をインストールします"
-"$PYTHON" -m pip install --break-system-packages --user --quiet --upgrade obsws-python >>"$LOG" 2>&1 \
-  || fail "obsws-python のインストールに失敗しました"
-"$PYTHON" -c "import obsws_python" >>"$LOG" 2>&1 || fail "obsws-python を読み込めません"
-say "・obsws-python: OK"
+say "・obsws-python と Pillow をインストールします"
+"$PYTHON" -m pip install --break-system-packages --user --quiet --upgrade obsws-python pillow >>"$LOG" 2>&1 \
+  || fail "obsws-python / Pillow のインストールに失敗しました"
+"$PYTHON" -c "import obsws_python, PIL" >>"$LOG" 2>&1 || fail "obsws-python / Pillow を読み込めません"
+say "・obsws-python / Pillow: OK"
 
 if [ ! -d "/Applications/OBS.app" ]; then
   say "・OBS をインストールします（数分かかります）"
@@ -54,4 +54,4 @@ fi
 xattr -dr com.apple.quarantine "/Applications/OBS.app" 2>/dev/null || true
 
 # ここから先は窓に経過とエラーを表示
-"$PYTHON" -u "$HERE/obsrecord/obs_setup.py" 2>&1 | tee -a "$LOG"
+"$PYTHON" -u "$HERE/obsrecord/setup_all.py" 2>&1 | tee -a "$LOG"

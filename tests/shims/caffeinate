@@ -1,0 +1,3 @@
+#!/bin/bash
+echo "caffeinate $*" >> "$FAKE_DIR/calls.log"
+exec sleep 100000

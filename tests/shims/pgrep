@@ -1,0 +1,3 @@
+#!/bin/bash
+# fake pgrep: "OBS is running" while $FAKE_DIR/obs_running exists
+[ -f "$FAKE_DIR/obs_running" ] && exit 0 || exit 1

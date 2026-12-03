@@ -78,6 +78,9 @@ class RunnerWindow:
                                anchor="w")
         self.status.pack(fill="x", padx=16, pady=(14, 6))
 
+        bar = tk.Frame(self.root, bg=BG)
+        bar.pack(side="bottom", fill="x", padx=16, pady=12)
+
         log_frame = tk.Frame(self.root, bg=PANEL)
         log_frame.pack(fill="both", expand=True, padx=16)
         self.log_box = tk.Text(log_frame, bg=PANEL, fg=FG, font=MONO, wrap="word",
@@ -97,8 +100,6 @@ class RunnerWindow:
                                highlightthickness=0)
         self.err_box.pack(fill="both", expand=True, padx=4, pady=(0, 8))
 
-        bar = tk.Frame(self.root, bg=BG)
-        bar.pack(fill="x", padx=16, pady=12)
         self.btn_copy_err = LabelButton(bar, "エラーをコピー", self._copy_error,
                                         bg=BTN_ACCENT, hover=BTN_ACCENT_HOVER)
         self.btn_copy_err.pack(side="left")
@@ -163,8 +164,7 @@ class RunnerWindow:
         self.err_box.delete("1.0", "end")
         self.err_box.insert("1.0", f"{summary}\n\n{tb}")
         self.err_box.configure(state="disabled")
-        self.err_frame.pack(fill="both", expand=True, padx=16, pady=(10, 0),
-                            before=self.btn_copy_err.master)
+        self.err_frame.pack(fill="both", expand=True, padx=16, pady=(10, 0))
         self.btn_copy_err.set_enabled(True)
         self.root.lift()
         self.root.attributes("-topmost", True)

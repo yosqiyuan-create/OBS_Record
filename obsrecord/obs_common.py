@@ -1,25 +1,32 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-obs_common.py — OBS Record shared module (v0.2)
+obs_common.py — OBS Record shared module
 
 Everything needed to drive OBS without the user touching OBS:
   - paths and settings file
-  - quality presets
-  - launching OBS minimized
+  - quality / frame-rate / format presets and their OBS profile names
+  - launching / quitting OBS (hidden in the menu bar)
   - connecting via obs-websocket
   - creating the scene collection / scene / Elgato sources
-  - applying quality (profile), save folder and file name
-
-The later GUI app imports this same module.
+  - applying recording settings (profile), save folder and file name
+  - disk-space arithmetic
 """
 
 import json
+import logging
 import os
 import plistlib
+import re
+import shutil
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
+
+APP_NAME = "OBS Record"
+APP_VERSION = "1.0.0"
+APP_AUTHOR = "Urushihara"
 
 HOME = Path.home()
 OBS_APP = Path("/Applications/OBS.app")
@@ -38,17 +45,50 @@ AUDIO_INPUT_NAME = "Elgato 音声"
 DEVICE_KEYWORD = "elgato"          # matched case-insensitively against device names
 
 CANVAS_W, CANVAS_H = 3840, 2160
-FPS = 30
 HEVC_ENCODER_ID = "com.apple.videotoolbox.videoencoder.ave.hevc"
 AUDIO_BITRATE_KBPS = 192
 
-# key -> (label, profile name, output width, output height, video kbps)
+# key -> (label, profile base name, output width, output height, video kbps at 30 fps)
 QUALITY_PRESETS = {
     "4k_high": ("4K 高画質", "OBSRecord_4K_High", 3840, 2160, 40000),
     "4k_std":  ("4K 標準",   "OBSRecord_4K_Std",  3840, 2160, 25000),
     "1080p":   ("1080p",     "OBSRecord_1080p",   1920, 1080, 12000),
 }
-DEFAULT_QUALITY = "4k_std"
+QUALITY_ORDER = ["4k_high", "4k_std", "1080p"]          # high -> low
+FPS_CHOICES = [30, 60]
+FPS60_KBPS = {"4k_high": 60000, "4k_std": 38000, "1080p": 18000}   # plan v1.5, ch.3
+
+FORMATS = {
+    "mkv_mp4": "MKV→MP4",     # record MKV, OBS remuxes to MP4 after stopping
+    "mp4": "MP4",             # record MP4 directly
+}
+
+DEFAULTS = {
+    "quality": "4k_std",
+    "fps": 30,
+    "format": "mkv_mp4",
+    "save_folder": "",
+    "title": "",
+    "stop_after_enabled": False,
+    "stop_after_minutes": 180,
+    "shutdown_after": False,
+    "detect_wait_limit_minutes": 60,
+    "schedule": None,             # {"start": iso, "end": iso, "folder":..., "title":...}
+    "perm_av_ok": None,           # True / False / None(unknown)
+    "perm_shutdown_ok": None,
+    "detector": {                 # tuning for the experimental movie-start detector
+        "interval_sec": 2.0,
+        "dark_level": 18,         # mean brightness (0-255) at/below which a frame counts as "black"
+        "motion_level": 3.0,      # mean frame difference that counts as "moving"
+        "audio_db": -45.0,        # audio peak above this counts as "sound"
+        "content_seconds": 8,     # content must continue this long to start recording
+    },
+}
+DEFAULT_RECORD_SECONDS_NO_LIMIT = 3 * 3600   # plan ch.7: no end time -> assume 3 hours
+
+# obsws-python prints a full traceback for every failed connection attempt while OBS
+# is starting or gone; OBS Record reports those itself, so keep its logger quiet.
+logging.getLogger("obsws_python").setLevel(logging.CRITICAL)
 
 
 class OBSRecordError(Exception):
@@ -59,9 +99,22 @@ class OBSRecordError(Exception):
 
 def load_settings() -> dict:
     try:
-        return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
+        data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        data = {}
+    merged = json.loads(json.dumps(DEFAULTS))
+    for k, v in data.items():
+        if k == "detector" and isinstance(v, dict):
+            merged["detector"].update(v)
+        else:
+            merged[k] = v
+    if merged.get("quality") not in QUALITY_PRESETS:
+        merged["quality"] = DEFAULTS["quality"]
+    if merged.get("fps") not in FPS_CHOICES:
+        merged["fps"] = DEFAULTS["fps"]
+    if merged.get("format") not in FORMATS:
+        merged["format"] = DEFAULTS["format"]
+    return merged
 
 
 def save_settings(data: dict) -> None:
@@ -69,6 +122,117 @@ def save_settings(data: dict) -> None:
     tmp = SETTINGS_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, SETTINGS_FILE)
+
+
+def update_settings(**changes) -> dict:
+    s = load_settings()
+    s.update(changes)
+    save_settings(s)
+    return s
+
+
+# ---------------------------------------------------------------- presets
+
+def video_kbps(quality: str, fps: int) -> int:
+    if fps == 60:
+        return FPS60_KBPS[quality]
+    return QUALITY_PRESETS[quality][4]
+
+
+def profile_name(quality: str, fps: int, fmt: str) -> str:
+    """OBS profile for a combination. 30 fps + MKV keeps the v0.x names."""
+    name = QUALITY_PRESETS[quality][1]
+    if fps == 60:
+        name += "_60"
+    if fmt == "mp4":
+        name += "_mp4"
+    return name
+
+
+def all_profiles():
+    for q in QUALITY_ORDER:
+        for fps in FPS_CHOICES:
+            for fmt in FORMATS:
+                yield q, fps, fmt, profile_name(q, fps, fmt)
+
+
+def describe_short(quality: str, fps: int, fmt: str) -> str:
+    return f"{QUALITY_PRESETS[quality][0]} / {fps}コマ / {FORMATS[fmt]}"
+
+
+def describe(quality: str, fps: int, fmt: str) -> str:
+    return (f"{QUALITY_PRESETS[quality][0]} / {fps}コマ / {FORMATS[fmt]} "
+            f"（{video_kbps(quality, fps) / 1000:g} Mbps）")
+
+
+# ---------------------------------------------------------------- disk space
+
+def recording_bytes(quality: str, fps: int, seconds: float) -> int:
+    kbps = video_kbps(quality, fps) + AUDIO_BITRATE_KBPS
+    return int(kbps * 1000 / 8 * seconds)
+
+
+def required_bytes(quality: str, fps: int, fmt: str, seconds: float) -> int:
+    """Recording size + 10% margin; MKV->MP4 temporarily needs about twice that."""
+    size = recording_bytes(quality, fps, seconds) * 1.1
+    if fmt == "mkv_mp4":
+        size *= 2
+    return int(size)
+
+
+def free_bytes(folder: str) -> int:
+    p = Path(folder)
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    return shutil.disk_usage(p).free
+
+
+def fmt_bytes(n: float) -> str:
+    gb = n / 1e9
+    if gb >= 100:
+        return f"{gb:.0f} GB"
+    if gb >= 1:
+        return f"{gb:.1f} GB"
+    return f"{n / 1e6:.0f} MB"
+
+
+def fmt_duration(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}"
+
+
+def volume_of(folder: str) -> str:
+    """'/Volumes/XYZ' for external disks, '/' for the internal one."""
+    parts = Path(folder).resolve().parts
+    if len(parts) >= 3 and parts[1] == "Volumes":
+        return str(Path(*parts[:3]))
+    return "/"
+
+
+# ---------------------------------------------------------------- file names
+
+def sanitize_title(title: str) -> str:
+    t = (title or "").strip()
+    t = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", t)
+    t = t.replace("%", "％")          # % is OBS's placeholder character
+    return t[:80]
+
+
+def filename_format(title: str) -> str:
+    """Plan Q3: date_time (e.g. 2026-11-28_2130); a title, if given, goes in front."""
+    t = sanitize_title(title)
+    base = "%CCYY-%MM-%DD_%hh%mm"
+    return f"{t}_{base}" if t else base
+
+
+def filename_preview(title: str, fmt: str, when: datetime = None) -> str:
+    when = when or datetime.now()
+    t = sanitize_title(title)
+    stamp = when.strftime("%Y-%m-%d_%H%M")
+    ext = "mp4"
+    return f"{t}_{stamp}.{ext}" if t else f"{stamp}.{ext}"
 
 
 # ---------------------------------------------------------------- OBS process
@@ -125,8 +289,9 @@ def connect(timeout: float = 60.0, log=print):
     last_err = None
     while time.time() < deadline:
         try:
+            # 30 s: stopping a long MP4 recording can take a while to answer
             client = obs.ReqClient(host="localhost", port=port,
-                                   password=password, timeout=5)
+                                   password=password, timeout=30)
             client.get_version()
             return client
         except Exception as e:      # OBS still starting
@@ -136,6 +301,14 @@ def connect(timeout: float = 60.0, log=print):
         f"OBS に接続できませんでした（ポート {port}）。\n"
         f"最後のエラー: {type(last_err).__name__}: {last_err}"
     )
+
+
+def event_client(subs):
+    import obsws_python as obs
+    s = load_settings()
+    # the timeout only applies while connecting; the event thread then waits without one
+    return obs.EventClient(host="localhost", port=int(s.get("ws_port", 4455)),
+                           password=s.get("ws_password", ""), subs=subs, timeout=10)
 
 
 # ---------------------------------------------------------------- scene / sources
@@ -253,35 +426,31 @@ def ensure_elgato_sources(client, log=print) -> dict:
 
 # ---------------------------------------------------------------- recording settings
 
-def apply_quality(client, key: str, log=print) -> None:
-    label, profile, *_ = QUALITY_PRESETS[key]
-    current = client.get_profile_list().current_profile_name
-    if current != profile:
-        profiles = client.get_profile_list().profiles
-        if profile not in profiles:
+def apply_recording_settings(client, quality: str, fps: int, fmt: str, log=print) -> None:
+    """Switch to the OBS profile for this quality / fps / format combination."""
+    profile = profile_name(quality, fps, fmt)
+    resp = client.get_profile_list()
+    if resp.current_profile_name != profile:
+        if profile not in resp.profiles:
             raise OBSRecordError(
-                f"OBS に画質設定「{profile}」がありません。セットアップをやり直してください。")
+                f"OBS に録画設定「{profile}」がありません。\n"
+                "「1_セットアップ.command」をもう一度実行してください。")
         client.set_current_profile(profile)
         time.sleep(1.5)
-    log(f"画質を「{label}」にしました（OBS プロファイル: {profile}）")
+    log(f"録画設定: {describe(quality, fps, fmt)}")
 
 
-def apply_save_target(client, folder: str, filename_format: str, log=print) -> None:
+def apply_quality(client, key: str, log=print) -> None:
+    """v0.x compatibility (connection test): 30 fps, MKV->MP4."""
+    apply_recording_settings(client, key, 30, "mkv_mp4", log=log)
+
+
+def apply_save_target(client, folder: str, filename_fmt: str, log=print) -> None:
     Path(folder).mkdir(parents=True, exist_ok=True)
     try:
         client.set_record_directory(folder)
     except Exception:
         client.set_profile_parameter("AdvOut", "RecFilePath", folder)
-    client.set_profile_parameter("Output", "FilenameFormatting", filename_format)
+    client.set_profile_parameter("Output", "FilenameFormatting", filename_fmt)
     log(f"保存先: {folder}")
-    log(f"ファイル名の形式: {filename_format}")
-
-
-def required_bytes(quality_key: str, seconds: float, mkv_to_mp4: bool = True) -> int:
-    """Disk space needed: recording + 10% margin, x2 while MKV is remuxed to MP4."""
-    kbps = QUALITY_PRESETS[quality_key][4] + AUDIO_BITRATE_KBPS
-    size = kbps * 1000 / 8 * seconds
-    size *= 1.1
-    if mkv_to_mp4:
-        size *= 2
-    return int(size)
+    log(f"ファイル名の形式: {filename_fmt}")

@@ -111,8 +111,11 @@ def setup_global_ini(version: str) -> None:
 
 
 def write_profiles() -> None:
+    """One OBS profile per quality x frame rate x format (3 x 2 x 2 = 12)."""
     movies = str(Path.home() / "Movies")
-    for key, (label, profile, out_w, out_h, kbps) in oc.QUALITY_PRESETS.items():
+    for q, fps, fmt, profile in oc.all_profiles():
+        label, _, out_w, out_h, _ = oc.QUALITY_PRESETS[q]
+        kbps = oc.video_kbps(q, fps)
         pdir = oc.PROFILES_DIR / profile
         pdir.mkdir(parents=True, exist_ok=True)
         edit_ini(pdir / "basic.ini", {
@@ -120,10 +123,10 @@ def write_profiles() -> None:
             "Video": {
                 "BaseCX": oc.CANVAS_W, "BaseCY": oc.CANVAS_H,
                 "OutputCX": out_w, "OutputCY": out_h,
-                "FPSType": 0, "FPSCommon": oc.FPS,
+                "FPSType": 0, "FPSCommon": fps,
                 "ScaleType": "bicubic",
                 "ColorFormat": "NV12", "ColorSpace": "709", "ColorRange": "Partial",
-                "AutoRemux": "true",                  # MKV -> MP4 after recording
+                "AutoRemux": "true" if fmt == "mkv_mp4" else "false",
             },
             "Audio": {"SampleRate": 48000, "ChannelSetup": "Stereo"},
             "Output": {
@@ -133,7 +136,7 @@ def write_profiles() -> None:
             "AdvOut": {
                 "RecType": "Standard",
                 "RecFilePath": movies,
-                "RecFormat2": "mkv",
+                "RecFormat2": "mkv" if fmt == "mkv_mp4" else "mp4",
                 "RecEncoder": oc.HEVC_ENCODER_ID,
                 "RecAudioEncoder": "ffmpeg_aac",
                 "RecTracks": 1,
@@ -148,7 +151,8 @@ def write_profiles() -> None:
             "keyint_sec": 2,
             "profile": "main",
         }, indent=4), encoding="utf-8")
-        log(f"・画質設定「{label}」を作成しました（{out_w}×{out_h} / {kbps // 1000} Mbps / HEVC）")
+        log(f"・録画設定「{profile}」: {label} / {out_w}×{out_h} / {fps}コマ / "
+            f"{oc.FORMATS[fmt]} / {kbps / 1000:g} Mbps / HEVC")
 
 
 def main(log_fn=None) -> int:
@@ -174,9 +178,7 @@ def main(log_fn=None) -> int:
     setup_global_ini(version)
     write_profiles()
 
-    s = oc.load_settings()
-    s.setdefault("quality", oc.DEFAULT_QUALITY)
-    oc.save_settings(s)
+    oc.save_settings(oc.load_settings())     # fills in any new default settings
     log(f"・アプリの設定ファイル: {oc.SETTINGS_FILE}")
     return 0
 

@@ -1,0 +1,7 @@
+#!/bin/bash
+echo "osascript $*" >> "$FAKE_DIR/calls.log"
+case "$*" in
+  *"to quit"*) rm -f "$FAKE_DIR/obs_running" ;;
+  *"shut down"*) echo SHUTDOWN >> "$FAKE_DIR/calls.log" ;;
+esac
+exit 0
